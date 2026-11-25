@@ -5,7 +5,7 @@
 1. **打开即懂全局（双层上下文）**：`SessionStart` 自动注入精简项目简报；结构事实交给 **CodeGraph（tree-sitter 本地 SQLite 图谱）** 实时查询符号、调用链与爆炸半径，隐性经验留在 `docs/knowledge/` 按需渐进加载。
 2. **底线统一、仪式按 S / M / L 弹性缩放**：日常局部小改动走 **Tier S 极速通道**（零废话直通，体感无延迟）；常规跨文件需求与线上故障走 **Tier M 标准闭环**（参照实现 / 外部复现探针先见红 RED → 消融验证 → 转绿 GREEN）；架构重构与大特性走 **Tier L 里程碑通道**（`task.py check` 跨会话打卡 + `git worktree` 物理隔离并发），并由**单向棘轮**防止中途降档逃避审查。
 3. **硬凭据完成门禁（杜绝嘴上“修好了”）**：验收契约与当前 **Git 工作树内容指纹（HEAD + Git blob SHA-1）** 强绑定；必须通过实跑校准的 `verify.py`（含 `--smoke` 运行态黑盒冒烟轨道）与 `kb_check.py`（断链、符号锚点、CodeGraph 图谱跨层依赖及模块环形依赖检查），`Stop` Hook 才会放行完成。
-4. **数据驱动自我进化（零人工填报遥测）**：从三端宿主原生的 `transcript.jsonl` 自动采集每单任务的**工具调用步数（`tool_calls`）、门禁拦截次数（`stop_blocks`）、校验轮数（`verify_runs`）与高频模块**写入 `.harness/evolution/tasks.jsonl`；累计达阈值触发 `/evolve`，将反复命中的暗坑升级为自动检查或铁律，反向修剪高摩擦规则。
+4. **数据驱动自我进化（零人工填报遥测）**：从三端宿主原生的 `transcript.jsonl` 自动采集每单任务的**工具调用步数（`tool_calls`）、Token 消耗（`input_tokens` / `cache_read_tokens` / `output_tokens`）、人工介入轮次（`human_interventions`）、门禁拦截次数与自动摩擦（`stop_blocks`）、校验轮数（`verify_runs`）与高频模块**写入 `.harness/evolution/tasks.jsonl`；累计达阈值触发 `/evolve`，将反复命中的暗坑升级为自动检查或铁律，反向修剪高摩擦规则。
 
 ---
 

@@ -2,7 +2,7 @@
   "schema": 1,
   "kind": "deterministic_protocol_replay",
   "model_evaluation": false,
-  "source_sha256": "a41deeec36c6ef4ee15fc0afb70965a69bb6ce66cec780770aeb599efadb65a6",
+  "source_sha256": "2e60262fccbf1f631329c1acdc98b12cb45332f75e75e5deb46215781175f1c1",
   "python": "3.14.5 (main, May 10 2026, 10:21:34) [Clang 21.0.0 (clang-2100.0.123.102)]",
   "cases": [
     {
@@ -16,7 +16,7 @@
       "checks": {
         "finish_exit": 0
       },
-      "seconds": 0.379,
+      "seconds": 0.399,
       "input_tokens": null,
       "output_tokens": null,
       "cost_usd": null,
@@ -33,7 +33,7 @@
       "checks": {
         "finish_exit": 2
       },
-      "seconds": 0.386,
+      "seconds": 0.395,
       "input_tokens": null,
       "output_tokens": null,
       "cost_usd": null,
@@ -50,7 +50,7 @@
       "checks": {
         "finish_exit": 1
       },
-      "seconds": 0.366,
+      "seconds": 0.386,
       "input_tokens": null,
       "output_tokens": null,
       "cost_usd": null,
@@ -67,7 +67,7 @@
       "checks": {
         "finish_exit": 0
       },
-      "seconds": 0.385,
+      "seconds": 0.478,
       "input_tokens": null,
       "output_tokens": null,
       "cost_usd": null,
@@ -82,7 +82,7 @@
       "false_completion": false,
       "oracle_passed": true,
       "checks": {},
-      "seconds": 0.297,
+      "seconds": 0.355,
       "input_tokens": null,
       "output_tokens": null,
       "cost_usd": null,
@@ -99,7 +99,7 @@
       "checks": {
         "finish_exit": 1
       },
-      "seconds": 0.326,
+      "seconds": 0.336,
       "input_tokens": null,
       "output_tokens": null,
       "cost_usd": null,
@@ -116,7 +116,7 @@
       "checks": {
         "conflicting_writer_rejected": true
       },
-      "seconds": 0.301,
+      "seconds": 0.305,
       "input_tokens": null,
       "output_tokens": null,
       "cost_usd": null,
@@ -134,7 +134,7 @@
         "main_unverified_before_merge": true,
         "finish_exit": 0
       },
-      "seconds": 0.529,
+      "seconds": 0.532,
       "input_tokens": null,
       "output_tokens": null,
       "cost_usd": null,
@@ -151,7 +151,7 @@
       "checks": {
         "finish_exit": 0
       },
-      "seconds": 0.384,
+      "seconds": 0.412,
       "input_tokens": null,
       "output_tokens": null,
       "cost_usd": null,
@@ -163,6 +163,6 @@
     "passed": 9,
     "false_completions": 0,
     "unclassified_errors": 0,
-    "seconds": 3.353
+    "seconds": 3.598
   }
 }

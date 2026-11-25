@@ -25,11 +25,62 @@ sys.path.insert(0, str(Path(__file__).parent))
 from _common import infer_modules, load_config, now, today
 from _task import (
     CLOSED, TIER_ORDER, StateError, append_task_record, assess, changed_files,
-    count_transcript_tool_calls, edit, ensure, fingerprint, gate_active, load,
+    collect_transcript_metrics, edit, ensure, fingerprint, gate_active, load,
     load_tasks, new_task, print_stats, ratchet_tier, since_last_evolve, verified,
 )
 import kb_check
 import verify
+
+PLATFORM_HINTS = {
+    "Windows": {
+        "host_prefixes": ("win32", "cygwin", "msys"),
+        "dir_parts": {"windows", "win32", "win64"},
+        "name_tokens": ("_windows.", "_win32.", "_win."),
+        "suffixes": {".ps1", ".iss", ".rc", ".manifest", ".bat", ".cmd"},
+        "verify_tokens": ("win", "windows", "msvc", "prlctl", "msbuild", "mingw"),
+    },
+    "macOS": {
+        "host_prefixes": ("darwin",),
+        "dir_parts": {"macos", "darwin", "osx", "cocoa"},
+        "name_tokens": ("_macos.", "_darwin.", "_mac."),
+        "suffixes": {".mm", ".m", ".swift", ".plist"},
+        "verify_tokens": ("macos", "darwin", "xcode", "xcodebuild"),
+    },
+    "Linux": {
+        "host_prefixes": ("linux",),
+        "dir_parts": {"linux"},
+        "name_tokens": ("_linux.",),
+        "suffixes": {".desktop", ".service"},
+        "verify_tokens": ("linux", "docker", "ubuntu", "debian"),
+    },
+}
+
+
+def detect_unverified_platform_files(changed: List[str], cfg: Dict) -> Dict[str, List[str]]:
+    """Return {platform_name: [files]} for target-OS-specific files not covered by current host/verify config."""
+    verify_blob = " ".join(
+        f"{s.get('name', '')} {s.get('cmd', '')}" for s in (cfg.get("verify") or []) if isinstance(s, dict)
+    ).lower()
+    out: Dict[str, List[str]] = {}
+    for plat, spec in PLATFORM_HINTS.items():
+        if sys.platform.startswith(spec["host_prefixes"]):
+            continue
+        if any(tok in verify_blob for tok in spec["verify_tokens"]):
+            continue
+        matched = []
+        for rel in changed:
+            p = Path(rel)
+            lower_parts = {part.lower() for part in p.parts[:-1]}
+            lower_name = p.name.lower()
+            if (
+                (lower_parts & spec["dir_parts"])
+                or any(tok in lower_name for tok in spec["name_tokens"])
+                or p.suffix.lower() in spec["suffixes"]
+            ):
+                matched.append(rel)
+        if matched:
+            out[plat] = matched
+    return out
 
 
 def parse_covers(covers_list: List[str]) -> Dict[str, str]:
@@ -51,13 +102,17 @@ def cmd_start(args: argparse.Namespace) -> int:
     if existing and existing.get("summary") and (existing.get("closed") or {}).get("status") not in CLOSED:
         if not args.new:
             raise StateError("当前已有未完成任务；新任务请传 --new，或用 add 补充验收项/升档")
-    ensured = ensure()
-    prev_transcript = (ensured.get("transcript") or {}).get("path")
-    had_prior_summary = bool(ensured.get("summary"))
+    prev_sid = (existing or {}).get("session_id") or "manual"
+    prev_transcript_obj = dict(existing["transcript"]) if existing and isinstance(existing.get("transcript"), dict) else None
+    prev_transcript = (prev_transcript_obj or {}).get("path")
+    prev_closed = bool(existing and (existing.get("closed") or {}).get("status") in CLOSED)
+    had_prior_summary = bool(existing and existing.get("summary"))
+    if existing is None:
+        ensure()
     with edit() as t:
-        fresh = new_task(fp, session_id=t.get("session_id", "manual"), tier=args.tier, transcript_path=prev_transcript)
-        if prev_transcript and not had_prior_summary and isinstance(t.get("transcript"), dict):
-            fresh["transcript"] = dict(t["transcript"])  # include turns since SessionStart
+        fresh = new_task(fp, session_id=prev_sid, tier=args.tier, transcript_path=prev_transcript)
+        if prev_transcript_obj and not had_prior_summary and not prev_closed:
+            fresh["transcript"] = prev_transcript_obj  # include turns since SessionStart
         t.clear()
         t.update(fresh)
         t["summary"] = args.summary.strip()
@@ -120,10 +175,9 @@ def cmd_pause(args: argparse.Namespace) -> int:
     reason = args.pending_reason or args.reason
     if not reason or not reason.strip():
         raise StateError("暂停任务必须说明原因")
+    ensure()
     fp = fingerprint()
     with edit() as t:
-        if not t.get("summary"):
-            raise StateError("尚未启动任务")
         t["closed"] = {"status": "pending", "reason": reason.strip(), "fp": fp["id"], "at": now()}
         t["status"] = "pending"
     print(f"[task] 任务已暂停（Stop hook 本轮将放行）：{reason.strip()}")
@@ -183,6 +237,13 @@ def cmd_finish(args: argparse.Namespace) -> int:
         manual_mods = [s.strip() for s in (args.modules or "").split(",") if s.strip() and s.strip().lower() != "none"]
         modules = sorted(set(auto_mods) | set(manual_mods))
 
+        t_metrics = collect_transcript_metrics(t.get("transcript"))
+        stop_blocks = int(t.get("blocks") or 0)
+        friction_val = args.friction
+        if (not friction_val or friction_val.strip().lower() == "none") and stop_blocks > 0:
+            reasons_txt = "; ".join(t.get("block_reasons") or ["未先闭环即尝试结束"])
+            friction_val = f"stop_gate 拦截 {stop_blocks} 次：{reasons_txt}"
+
         entry = {
             "task_id": t["id"],
             "tier": t.get("tier", "M"),
@@ -191,18 +252,20 @@ def cmd_finish(args: argparse.Namespace) -> int:
             "outcome": args.outcome,
             "date": today(),
             "ts": now(),
-            "friction": args.friction,
+            "friction": friction_val,
             "learned": [s.strip() for s in (args.learned or "").split(",") if s.strip() and s.strip().lower() != "none"],
             "modules": modules,
             "criteria": t["criteria"],
             "verification": t.get("verify"),
             "gates_skipped": dict(t.get("skips") or {}),
             "metrics": {
-                "tool_calls": count_transcript_tool_calls(t.get("transcript")),
-                "stop_blocks": int(t.get("blocks") or 0),
+                "tool_calls": t_metrics["tool_calls"],
+                "stop_blocks": stop_blocks,
                 "verify_runs": int(t.get("verify_runs") or 0),
-                "input_tokens": None,
-                "human_interventions": None,
+                "input_tokens": t_metrics["input_tokens"],
+                "cache_read_tokens": t_metrics["cache_read_tokens"],
+                "output_tokens": t_metrics["output_tokens"],
+                "human_interventions": t_metrics["human_interventions"],
                 "elapsed_seconds": max(0, int(now() - t.get("started_at", now()))),
             },
         }
@@ -212,10 +275,15 @@ def cmd_finish(args: argparse.Namespace) -> int:
         t["closed"] = {"status": status, "outcome": args.outcome, "fp": fp["id"], "at": now()}
         t["status"] = status
         t["blocks"] = 0
+        t["block_reasons"] = []
 
     pending = len(since_last_evolve(load_tasks()))
     threshold = cfg.get("evolve_every_n_tasks", 10)
     print(f"[task finish] 任务已标记为 {status}，并写入 evolution/tasks.jsonl（自上次进化累计 {pending} 任务）。")
+    xplat = detect_unverified_platform_files(changed, cfg)
+    for plat, files in sorted(xplat.items()):
+        sample = ", ".join(files[:3]) + (f" 等 {len(files)} 个文件" if len(files) > 3 else "")
+        print(f"[task finish] ⚠️ 跨平台提醒：本次改动包含 {plat} 专属文件（{sample}），当前本地 verify 仅覆盖 {sys.platform}，交付前请显式说明或在目标平台补测。")
     if pending >= threshold:
         print(f"[task finish] ⚡ 达到进化阈值（{threshold}），建议执行 /evolve。")
     return 0

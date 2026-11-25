@@ -432,6 +432,14 @@ class ScriptsTest(unittest.TestCase):
                      append=True)
         self.assertIn("pitfalls#P001 已命中 3 次", self.p.py("kb_check.py").stdout)
 
+        # Duplicate pitfall ID must fail kb_check with ERROR
+        self.p.write("docs/knowledge/pitfalls.md",
+                     "\n### P001 · 重复编号暗坑\n- **命中**：1 ｜ **最后验证**：2026-10-01\n",
+                     append=True)
+        dup_out = self.p.py("kb_check.py")
+        self.assertEqual(dup_out.returncode, 1)
+        self.assertIn("暗坑编号重复 → P001 出现 2 次", dup_out.stdout)
+
     def test_kb_check_line_links_and_preexisting_docs(self):
         self.p.write("docs/knowledge/modules/shop.md", "# shop\n- [折扣](../../../shop/pricing.py:4)\n")
         self.p.write("docs/knowledge/INDEX.md", "\n- [shop](modules/shop.md)\n", append=True)
@@ -510,15 +518,43 @@ class ScriptsTest(unittest.TestCase):
         self.assertEqual(entry1["metrics"]["stop_blocks"], 1)
         self.assertEqual(entry1["metrics"]["verify_runs"], 1)
 
+        # Task 2 in the SAME session preserves session_id & transcript offset (only counts new turns/tokens)
         self.p.define(new=True)
+        with transcript.open("a") as f:
+            f.write(json.dumps({"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "fix orders"}) + "\n")
+            f.write(json.dumps({
+                "type": "PLANNER_RESPONSE",
+                "input_tokens": 12000,
+                "cache_read_tokens": 50000,
+                "output_tokens": 2500,
+                "tool_calls": [{"name": "edit_file"}],
+            }) + "\n")
         self.p.write("shop/orders.py", "\n# task 2 edit\n", append=True)
-        fin2 = self.p.py("task.py", "finish", "--type", "bugfix", "--friction", "找不到折扣逻辑")
+        # Trigger stop_gate block without explicit --friction -> auto-populated in tasks.jsonl
+        self.p.hook("stop_gate", {"session_id": "tel"})
+        # Also modify a cross-platform file not matching host OS to verify non-blocking warning
+        xplat_file = "platform/macos/helper_macos.mm" if sys.platform.startswith("win") else "platform/windows/helper_windows.cpp"
+        self.p.write(xplat_file, "// platform specific\n")
+        fin2 = self.p.py("task.py", "finish", "--type", "bugfix")
+        self.assertEqual(fin2.returncode, 0, fin2.stderr)
         self.assertIn("进化阈值", fin2.stdout)
+        self.assertIn("跨平台提醒", fin2.stdout)
+
+        entry2 = json.loads((self.p.root / ".harness/evolution/tasks.jsonl").read_text().splitlines()[-1])
+        self.assertEqual(entry2["metrics"]["tool_calls"], 1)
+        self.assertEqual(entry2["metrics"]["input_tokens"], 12000)
+        self.assertEqual(entry2["metrics"]["cache_read_tokens"], 50000)
+        self.assertEqual(entry2["metrics"]["output_tokens"], 2500)
+        self.assertEqual(entry2["metrics"]["human_interventions"], 1)
+        self.assertIn("stop_gate 拦截 1 次", entry2["friction"])
 
         stats = self.p.py("task.py", "stats").stdout
         self.assertIn("找不到折扣逻辑", stats)
+        self.assertIn("stop_gate 拦截 1 次", stats)
         self.assertIn("shop×2", stats)
-        self.assertIn("Stop 拦截累计 1 次", stats)
+        self.assertIn("Stop 拦截累计 2 次", stats)
+        self.assertIn("平均 Token 新入 12.0K / 输出 2.5K", stats)
+        self.assertIn("平均人工介入 0.5 轮", stats)
         self.p.py("task.py", "mark-evolved")
         self.assertIn("自上次进化以来：0 个任务", self.p.py("task.py", "stats").stdout)
 

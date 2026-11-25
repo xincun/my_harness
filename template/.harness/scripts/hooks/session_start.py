@@ -58,7 +58,10 @@ def main() -> int:
 
     cfg = load_config()
     out = ["# Harness 简报（自动注入）", ""]
-    if task.get("summary"):
+    owner = task.get("session_id") or "manual"
+    if sid != "manual" and owner != "manual" and sid != owner:
+        out.append(f"⚠️ 工作区已有另一会话的活动/未收尾任务（`{task['id']}`）；只读调研可安全继续，如需并行改代码请用 `git worktree` 隔离，勿覆写当前任务。")
+    elif task.get("summary"):
         out.append(f"当前任务：`{task['id']}` [Tier {task.get('tier', 'M')}] — {task['summary']}"
                    f"（状态：{task['status']}；完工用 `task.py finish`）")
     else:

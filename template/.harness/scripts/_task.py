@@ -145,6 +145,7 @@ def new_task(
         "closed": None,
         "skips": {},
         "blocks": 0,
+        "block_reasons": [],
         "transcript": None,
     }
     bind_transcript(task, transcript_path, reset_offset=True)
@@ -156,7 +157,12 @@ def ensure(session_id: str = "manual", transcript_path: Optional[str] = None) ->
     with _lock():
         task = load()
         if task and (task.get("closed") or {}).get("status") not in CLOSED:
-            task["session_id"] = session_id
+            owner = task.get("session_id") or "manual"
+            occupied = bool(task.get("summary")) or bool(changed_files(task.get("base") or {}, fingerprint()))
+            if owner != "manual" and session_id != "manual" and session_id != owner and occupied:
+                return task  # another session owns active/dirty work; never clobber its identity or transcript
+            if session_id != "manual" or owner == "manual":
+                task["session_id"] = session_id
             bind_transcript(task, transcript_path, reset_offset=not bool(task.get("summary")))
             atomic_json(TASK_FILE, task)
             return task  # unfinished work (active / pending) carries over
@@ -312,28 +318,32 @@ def assess(task: Dict[str, Any], fp: Optional[Dict[str, Any]] = None) -> Dict[st
 
 
 # ------------------------------------------------ evolution & telemetry log
-def count_transcript_tool_calls(transcript: Optional[Dict[str, Any]]) -> Optional[int]:
-    if not isinstance(transcript, dict) or not transcript.get("path"):
-        return None
-    path = Path(transcript["path"])
+WRITE_OR_SHELL_TOOLS = {
+    "edit_file", "write_file", "run_command", "run_workflow",
+    "Edit", "Write", "MultiEdit", "NotebookEdit", "Bash",
+    "apply_patch", "shell", "local_shell_call", "custom_tool_call",
+}
+
+
+def _iter_transcript_objects(path: Path, offset: int = 0) -> Optional[List[Dict[str, Any]]]:
     if not path.is_file():
         return None
     try:
         size = path.stat().st_size
-        offset = max(0, min(int(transcript.get("offset", 0)), size))
+        start = max(0, min(int(offset), size))
         skip_partial = False
-        if size - offset > MAX_TRANSCRIPT_SCAN_BYTES:
-            offset = size - MAX_TRANSCRIPT_SCAN_BYTES
+        if size - start > MAX_TRANSCRIPT_SCAN_BYTES:
+            start = size - MAX_TRANSCRIPT_SCAN_BYTES
             skip_partial = True
         with path.open("rb") as stream:
-            stream.seek(offset)
+            stream.seek(start)
             raw = stream.read()
     except (OSError, ValueError):
         return None
     lines = raw.splitlines()
     if skip_partial and lines:
         lines = lines[1:]
-    calls = 0
+    objs: List[Dict[str, Any]] = []
     for b_line in lines:
         line = b_line.strip()
         if not line:
@@ -342,22 +352,141 @@ def count_transcript_tool_calls(transcript: Optional[Dict[str, Any]]) -> Optiona
             obj = json.loads(line.decode("utf-8", errors="ignore"))
         except ValueError:
             continue
-        if not isinstance(obj, dict):
-            continue
-        # Antigravity transcript.jsonl
-        if isinstance(obj.get("tool_calls"), list):
-            calls += len(obj["tool_calls"])
-            continue
-        # Claude Code transcript.jsonl
+        if isinstance(obj, dict):
+            objs.append(obj)
+    return objs
+
+
+def _extract_tool_names(obj: Dict[str, Any]) -> List[str]:
+    names: List[str] = []
+    # Antigravity transcript.jsonl
+    if isinstance(obj.get("tool_calls"), list):
+        for tc in obj["tool_calls"]:
+            if isinstance(tc, dict):
+                names.append(str(tc.get("name") or ""))
+        return names
+    # Claude Code transcript.jsonl
+    msg = obj.get("message")
+    if isinstance(msg, dict) and isinstance(msg.get("content"), list):
+        for item in msg["content"]:
+            if isinstance(item, dict) and item.get("type") == "tool_use":
+                names.append(str(item.get("name") or ""))
+        return names
+    # OpenAI Codex rollout JSONL
+    payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else {}
+    ev_type = obj.get("type") or payload.get("type")
+    if ev_type in ("function_call", "custom_tool_call", "local_shell_call"):
+        names.append(str(obj.get("name") or payload.get("name") or ev_type))
+    return names
+
+
+def _is_human_turn(obj: Dict[str, Any]) -> bool:
+    t = obj.get("type")
+    # Antigravity
+    if t == "USER_INPUT":
+        return obj.get("source") != "SYSTEM"
+    # Claude Code
+    if t == "user":
         msg = obj.get("message")
-        if isinstance(msg, dict) and isinstance(msg.get("content"), list):
-            calls += sum(1 for item in msg["content"] if isinstance(item, dict) and item.get("type") == "tool_use")
+        content = msg.get("content") if isinstance(msg, dict) else obj.get("content")
+        if isinstance(content, str):
+            return bool(content.strip())
+        if isinstance(content, list):
+            return any(isinstance(b, dict) and b.get("type") == "text" for b in content)
+        return False
+    # Codex
+    payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else {}
+    return t == "user_message" or payload.get("type") == "user_message"
+
+
+def transcript_has_write_or_shell(transcript_path: Optional[str], since_last_user: bool = True) -> Optional[bool]:
+    """Return False iff the scanned transcript slice invoked zero file-write and zero shell tools."""
+    if not transcript_path:
+        return None
+    objs = _iter_transcript_objects(Path(transcript_path), offset=0)
+    if objs is None:
+        return None
+    start_idx = 0
+    if since_last_user:
+        for i in range(len(objs) - 1, -1, -1):
+            if _is_human_turn(objs[i]):
+                start_idx = i
+                break
+    for obj in objs[start_idx:]:
+        for name in _extract_tool_names(obj):
+            if name in WRITE_OR_SHELL_TOOLS:
+                return True
+    return False
+
+
+def collect_transcript_metrics(transcript: Optional[Dict[str, Any]]) -> Dict[str, Optional[int]]:
+    empty: Dict[str, Optional[int]] = {
+        "tool_calls": None,
+        "input_tokens": None,
+        "cache_read_tokens": None,
+        "output_tokens": None,
+        "human_interventions": None,
+    }
+    if not isinstance(transcript, dict) or not transcript.get("path"):
+        return empty
+    objs = _iter_transcript_objects(Path(transcript["path"]), offset=int(transcript.get("offset", 0)))
+    if objs is None:
+        return empty
+
+    calls = 0
+    human = 0
+    saw_human_schema = False
+    in_tok = 0
+    cache_tok = 0
+    out_tok = 0
+    saw_tokens = False
+
+    for obj in objs:
+        calls += len(_extract_tool_names(obj))
+        if obj.get("type") is not None:
+            saw_human_schema = True
+        if _is_human_turn(obj):
+            human += 1
+
+        # Antigravity step-level token fields
+        if any(isinstance(obj.get(k), int) for k in ("input_tokens", "cache_read_tokens", "output_tokens")):
+            saw_tokens = True
+            in_tok += int(obj.get("input_tokens") or 0)
+            cache_tok += int(obj.get("cache_read_tokens") or 0)
+            out_tok += int(obj.get("output_tokens") or 0)
             continue
-        # OpenAI Codex rollout JSONL
-        ev_type = obj.get("type") or (obj.get("payload") or {}).get("type") if isinstance(obj.get("payload"), dict) else obj.get("type")
-        if ev_type in ("function_call", "custom_tool_call", "local_shell_call"):
-            calls += 1
-    return calls
+
+        # Claude Code message.usage
+        msg = obj.get("message")
+        usage = msg.get("usage") if isinstance(msg, dict) and isinstance(msg.get("usage"), dict) else obj.get("usage")
+        if isinstance(usage, dict) and any(isinstance(usage.get(k), int) for k in ("input_tokens", "output_tokens")):
+            saw_tokens = True
+            in_tok += int(usage.get("input_tokens") or 0)
+            cache_tok += int(usage.get("cache_read_input_tokens") or usage.get("cache_read_tokens") or 0)
+            out_tok += int(usage.get("output_tokens") or 0)
+            continue
+
+        # Codex token_count
+        payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else {}
+        info = payload.get("info") if isinstance(payload.get("info"), dict) else {}
+        last_u = info.get("last_token_usage") if isinstance(info.get("last_token_usage"), dict) else None
+        if last_u and any(isinstance(last_u.get(k), int) for k in ("input_tokens", "output_tokens")):
+            saw_tokens = True
+            in_tok += int(last_u.get("input_tokens") or 0)
+            cache_tok += int(last_u.get("cached_input_tokens") or 0)
+            out_tok += int(last_u.get("output_tokens") or 0)
+
+    return {
+        "tool_calls": calls,
+        "input_tokens": in_tok if saw_tokens else None,
+        "cache_read_tokens": cache_tok if saw_tokens else None,
+        "output_tokens": out_tok if saw_tokens else None,
+        "human_interventions": human if saw_human_schema else None,
+    }
+
+
+def count_transcript_tool_calls(transcript: Optional[Dict[str, Any]]) -> Optional[int]:
+    return collect_transcript_metrics(transcript)["tool_calls"]
 
 
 def load_tasks() -> List[Dict[str, Any]]:
@@ -425,9 +554,21 @@ def print_stats() -> int:
     v_runs = [int((t.get("metrics") or {}).get("verify_runs") or 0) for t in recent]
     t_calls = [(t.get("metrics") or {}).get("tool_calls") for t in recent]
     valid_calls = [int(c) for c in t_calls if isinstance(c, int)]
+    in_toks = [int((t.get("metrics") or {}).get("input_tokens")) for t in recent
+               if isinstance((t.get("metrics") or {}).get("input_tokens"), int)]
+    out_toks = [int((t.get("metrics") or {}).get("output_tokens")) for t in recent
+                if isinstance((t.get("metrics") or {}).get("output_tokens"), int)]
+    humans = [int((t.get("metrics") or {}).get("human_interventions")) for t in recent
+              if isinstance((t.get("metrics") or {}).get("human_interventions"), int)]
     telemetry_parts = [f"Stop 拦截累计 {blocks} 次", f"平均校验 {round(sum(v_runs) / len(v_runs), 1)} 次/任务"]
     if valid_calls:
         telemetry_parts.append(f"平均工具步数 {round(sum(valid_calls) / len(valid_calls), 1)} 步/任务")
+    if in_toks:
+        avg_in_k = round(sum(in_toks) / len(in_toks) / 1000, 1)
+        avg_out_k = round(sum(out_toks) / len(out_toks) / 1000, 1) if out_toks else 0.0
+        telemetry_parts.append(f"平均 Token 新入 {avg_in_k}K / 输出 {avg_out_k}K")
+    if humans:
+        telemetry_parts.append(f"平均人工介入 {round(sum(humans) / len(humans), 1)} 轮")
     print("  轨迹遥测：" + " ｜ ".join(telemetry_parts))
     frictions = [(t["date"], t["friction"]) for t in recent if t.get("friction") and t["friction"] != "none"]
     if frictions:

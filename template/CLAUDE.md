@@ -6,7 +6,7 @@
 - **只读子代理**：
   - `explorer`：大范围定位代码与参照实现时派发，只返回 `file:line` 地图，保护主上下文干净。
   - `reviewer`：Tier M（>5 文件）或 Tier L 改动收尾前派发，按铁律、pitfalls 和 patterns 独立审查 diff。
-- **代码图谱**：优先用 `python3 .harness/scripts/codegraph.py explore|query|node|callers|callees|impact|affected` 查询结构关系，再用 Grep 查文本配置。
+- **代码图谱**：改跨文件公共符号或复杂调用链前按需用 `python3 .harness/scripts/codegraph.py impact|callers|query|affected` 查结构影响，简单定位可直接检索。
 - **生命周期 Hooks（见 `.claude/settings.json`）**：
   - `SessionStart`：增量同步代码图谱，注入当前任务、Git 与高频坑简报。
   - `PreToolUse`：保护 `.harness/scripts`、`.harness/.state` 与 `.env*`/密钥不被误改。

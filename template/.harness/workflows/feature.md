@@ -6,10 +6,10 @@
 
 ## 阶段 0 · 复杂度分档（先定 S / M / L，严禁小事大做或大事裸奔）
 
-先运行 `codegraph.py explore "<关键词>"`（或查 `docs/knowledge/INDEX.md`）快速摸底，立即判定档位并口头告知：
+先快速摸底定位（简单需求直接检索或读 `docs/knowledge/INDEX.md` / 模块卡片，复杂跨模块需求再按需跑 `codegraph.py explore "<关键词>"`），立即判定档位并口头告知：
 
-- **Tier S · 极速有界通道**（同时满足：预计改动 ≤2 个文件、无公共接口/跨模块依赖变更、需求无歧义）：
-  1. 查同文件/同模块现有写法与 `pitfalls.md` 相关词；
+- **Tier S · 极速有界通道**（同时满足：预计改动 ≤2 个文件、无公共接口/跨模块依赖变更、需求无歧义——如文案/i18n、Tooltip、显性样式、局部小修，优先走 Tier S，严禁滑向 Tier M）：
+  1. 查同文件/同模块现有写法与 `pitfalls.md` 相关词（免跑 `codegraph.py explore`）；
   2. 运行 `python3 .harness/scripts/task.py start --tier S --summary "..." --accept "C1: <外部可验证的正向与防回归行为>"`；
   3. **直接跳到阶段 4 实现** → 补/跑测试 → 自审 `git diff` → 运行唯一一次 `task.py finish --type feature --covers "C1=..."` → 用 **3 行极简格式**汇报（做了什么 / 验证结果 / 风险）。
 - **Tier M · 标准通道**（跨文件业务功能、接口扩展、常规重构）：执行下方完整阶段 1–6。
@@ -40,8 +40,8 @@
 
 ## 阶段 2 · 定位与寻找黄金参照
 1. 读 `docs/ARCHITECTURE.md` 及对应 `docs/knowledge/modules/<模块>.md`（用 `glossary.md` 对齐业务词与代码命名）。
-2. 先查图谱再 grep：`codegraph.py explore "<关键词>"`、`codegraph.py query <符号>`；大范围检索派只读 `explorer` 子代理。
-3. **找出最相似的现有实现作为参照**（说不出参照实现在哪，说明定位未完成），修改公共符号前运行 `codegraph.py impact <符号>` 列出全部受影响调用方。
+2. 快速定位（文本/结构搜索均可，跨文件调用链不清时按需用 `codegraph.py query|callers <符号>`）；大范围检索派只读 `explorer` 子代理。
+3. **找出最相似的现有实现作为参照**（说不出参照实现在哪，说明定位未完成），修改跨文件公共符号前运行 `codegraph.py impact <符号>` 列出全部受影响调用方。
 
 ## 阶段 3 · 极简方案与按需架构核对
 - **先问存在性**：能否复用标准库/框架现成机制或通过删减旧特判实现？严禁自造锁、状态同步器或命令解析器（确需基础设施时须对照 ≥2 个成熟开源实现源码）。

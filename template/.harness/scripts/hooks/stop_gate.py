@@ -45,7 +45,10 @@ def main() -> int:
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from _common import emit, hook_transcript_path, is_antigravity_hook
-    from _task import StateError, assess, bind_transcript, edit, ensure, load
+    from _task import (
+        StateError, assess, bind_transcript, edit, ensure, load,
+        transcript_has_write_or_shell,
+    )
 
     agy = is_antigravity_hook(hook)
     forced_stop = bool(hook.get("stop_hook_active") or hook.get("continuationActive")) or (
@@ -53,9 +56,12 @@ def main() -> int:
     )
 
     try:
+        sid = hook.get("session_id") or hook.get("conversationId") or ""
         t_path = hook_transcript_path(hook)
-        task = load() or ensure(transcript_path=t_path)
-        if t_path and not (task.get("transcript") or {}).get("path"):
+        task = load() or ensure(session_id=sid or "manual", transcript_path=t_path)
+        owner = task.get("session_id") or "manual"
+        is_foreign_session = bool(sid and owner != "manual" and sid != owner)
+        if t_path and not (task.get("transcript") or {}).get("path") and not is_foreign_session:
             with edit() as t:
                 bind_transcript(t, t_path, reset_offset=False)
                 task = dict(t)
@@ -74,9 +80,24 @@ def main() -> int:
             emit(hook, {"decision": "allow"}, None)
             return 0
 
+        # Foreign session (parallel window or read-only subagent): never block it on another session's task.
+        if is_foreign_session:
+            emit(hook, {"decision": "allow"}, None)
+            return 0
+
+        # Pure read-only turn with no active task (0 file-write & 0 shell tools): mathematically cannot have dirtied repo.
+        if not task.get("summary") and t_path and transcript_has_write_or_shell(t_path, since_last_user=True) is False:
+            emit(hook, {"decision": "allow"}, None)
+            return 0
+
         blocks = (task.get("blocks") or 0) + 1
         with edit() as t:
             t["blocks"] = blocks
+            reasons_log = list(t.get("block_reasons") or [])
+            summary_reason = (report["reasons"][0] if report["reasons"] else "未通过门禁").split("（")[0].strip()[:90]
+            if summary_reason not in reasons_log and len(reasons_log) < 5:
+                reasons_log.append(summary_reason)
+                t["block_reasons"] = reasons_log
         if forced_stop or blocks > MAX_BLOCKS:
             emit(hook, {"decision": "allow"}, None)
             return 0

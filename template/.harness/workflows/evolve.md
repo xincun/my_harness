@@ -6,8 +6,8 @@
 
 ## 第 1 步 · 采集客观遥测信号
 ```bash
-python3 .harness/scripts/task.py stats         # 任务分布、档位占比、平均工具步数、Stop 拦截次数、高频模块与摩擦点
-python3 .harness/scripts/kb_check.py           # 断链 / 失效符号锚点 / 模块环形依赖 / 缺模块卡片 / 待升级的坑
+python3 .harness/scripts/task.py stats         # 任务分布、档位占比、工具步数、Token/人工介入、Stop 拦截与自动摩擦
+python3 .harness/scripts/kb_check.py           # 断链 / 重复暗坑编号 / 失效符号锚点 / 模块环形依赖 / 缺模块卡片 / 待升级的坑
 python3 .harness/scripts/codegraph.py doctor   # 代码图谱与 Git hooks 健康度
 ```
 同时阅读 `.harness/evolution/tasks.jsonl` 最近一轮记录及 `LOG.md` 中上一轮进化的预期假设。

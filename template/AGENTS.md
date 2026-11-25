@@ -25,15 +25,15 @@
 | 首次接入 / 0→1 冷启动 | [.harness/workflows/onboard.md](.harness/workflows/onboard.md) | `/onboard` |
 
 如果 `docs/ARCHITECTURE.md` 仍含模板标记，先执行 onboard。动手改动前必须用 `task.py start --tier S|M|L` 确立任务档位（**单向棘轮**：中途发现影响超预期只能 `task.py add --tier M|L` 升档，严禁降档）：
-- **Tier S（极速有界）**：≤2 文件、局部明确改动、无跨模块/公共接口影响 → 1 条验收直奔实现与 `finish`，免繁琐文档仪式。
-- **Tier M（标准交付）**：跨文件功能或常规 Bug → 参照实现定位 / 外部复现探针先见红 → 四分法契约 → 实现 → 自审沉淀 → `finish`。
-- **Tier L（架构 / 多步大特性）**：改公共契约、核心状态机或 >5 子任务 → 拆解里程碑，用 `task.py check --covers C1=...` 逐项打卡，多代理用 `git worktree` 物理隔离。
+- **Tier S（极速有界）**：≤2 文件、局部明确改动（如文案/i18n、Tooltip、显性样式、单点小修）、无跨模块与公共接口影响 → 1 条验收直奔实现与 `finish`，免消融重红与繁琐文档仪式。
+- **Tier M（标准交付）**：跨文件功能或隐蔽/跨层 Bug → 参照实现定位 / 外部复现探针先见红 → 四分法契约 → 实现 → 自审沉淀 → `finish`。
+- **Tier L（架构 / 多步大特性）**：改公共契约、核心状态机或 >5 子任务 → 拆解里程碑，用 `task.py check --covers C1=...` 逐项打卡，多代理并行改代码必用 `git worktree` 物理隔离。
 
 ## 3. 核心铁律（Tripwires — 触发即停）
 
-1. **先查图谱与参照实现再动手**：定位先跑 `codegraph.py explore|callers`，改公共符号前必跑 `impact`；必须找出同模块现有实现作风格参照，遵循 [patterns.md](docs/knowledge/patterns.md)。
+1. **先找参照实现再动手，改公共符号前查影响**：定位优先检索或读模块卡片找同模块参照实现，遵循 [patterns.md](docs/knowledge/patterns.md)；改跨文件公共符号或复杂调用链前按需用 `codegraph.py impact|callers` 查影响面（简单单点改动免跑 `explore`）。
 2. **先问存在性，严控复杂度预算**：优先做减法与复用宿主/标准库/Git 原生能力；自研锁、状态机、语法解析器前必须证明标准工具不可行。
-3. **修 Bug 必先外部探针见红（RED → GREEN）与消融验证**：分诊期自由只读排查；动业务源码前必须写出真实调用链复现探针并亲眼见红，修后注释核心改动确认探针重回红色。
+3. **修 Bug 先复现见红（RED → GREEN），根因类 Bug 做消融验证**：分诊期自由只读排查；动源码前先确认故障复现，修复后转绿；跨层/隐蔽根因的 Tier M/L Bug 须做消融重红（回退核心修复行确认探针重红），纯文案/显性样式/单点直白修复免消融。
 4. **补丁计数器（Rule of Two Patches）**：同一机制第 2 次因漏判/误判需追加白名单或特判时，立即停下向用户报告设计缺陷并给替代方案，严禁打第 3 个局部补丁。
 5. **按需加载高阶架构卡**：仅当涉及模块拆分、跨进程/异步回调或有状态资源回收时，读取 [architecture_principles.md](docs/guidelines/architecture_principles.md) 核对分层、DI、确定性回调与平滑排空（Drain）。
 6. **边界红线**：不读 `.env*` / 密钥，不擅改 CI、部署配置与大版本依赖，不执行 `git push`（除非用户明确指示）。

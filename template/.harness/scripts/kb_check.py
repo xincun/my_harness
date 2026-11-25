@@ -113,7 +113,12 @@ def collect(cfg: Dict[str, Any]) -> Tuple[List[str], List[str], int]:
 
         pitfalls = KNOWLEDGE / "pitfalls.md"
         agents_text = agents.read_text(encoding="utf-8") if agents.exists() else ""
-        for pid, hits in pitfall_hits(pitfalls):
+        pitfall_list = pitfall_hits(pitfalls)
+        pid_counts = Counter(pid for pid, _ in pitfall_list)
+        for pid, count in sorted(pid_counts.items()):
+            if count > 1:
+                errors.append(f"docs/knowledge/pitfalls.md: 暗坑编号重复 → {pid} 出现 {count} 次，请重新编号避免覆盖")
+        for pid, hits in pitfall_list:
             if hits >= 2 and pid not in agents_text:
                 warns.append(f"pitfalls#{pid} 已命中 {hits} 次，尚未升级为 AGENTS.md 规则 → 运行 /evolve")
 

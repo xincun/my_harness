@@ -36,9 +36,36 @@ class CompletionRegressionTest(unittest.TestCase):
 
     def test_second_session_does_not_replace_first_baseline(self):
         self.p.write("shop/pricing.py", "\n# first session edit\n", append=True)
-        self.p.hook("session_start", {"session_id": "second", "source": "startup"})
+        brief = self.p.hook("session_start", {"session_id": "second", "source": "startup"})
+        self.assertIn("已有另一会话", brief.stdout)
+        self.assertEqual(self.p.state()["session_id"], "first")
+        # Foreign session (parallel window / read-only subagent) is allowed without bumping first's blocks
+        foreign = self.p.hook("stop_gate", {"session_id": "second"})
+        self.assertEqual(foreign.stdout.strip(), "", foreign.stdout + foreign.stderr)
+        self.assertEqual(self.p.state()["blocks"], 0)
+        # Original owner is still strictly blocked
         out = self.p.hook("stop_gate", {"session_id": "first"})
         self.assertIn('"decision": "block"', out.stdout, out.stdout + out.stderr)
+
+    def test_pure_readonly_turn_and_idle_pause_never_trap_agent(self):
+        # Dirty code exists while task is idle (no summary defined yet)
+        self.p.write("shop/pricing.py", "\n# external edit\n", append=True)
+        ro_transcript = self.p.root / ".harness/.state/ro-transcript.jsonl"
+        ro_transcript.write_text(
+            json.dumps({"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "explain pricing"}) + "\n"
+            + json.dumps({"type": "PLANNER_RESPONSE", "tool_calls": [{"name": "read_file"}]}) + "\n"
+        )
+        out = self.p.hook("stop_gate", {"session_id": "first", "transcriptPath": str(ro_transcript)})
+        self.assertEqual(out.stdout.strip(), "", "pure read-only turn on idle task must allow stop")
+        # Once a write tool appears in the turn, stop_gate must block
+        with ro_transcript.open("a") as f:
+            f.write(json.dumps({"type": "PLANNER_RESPONSE", "tool_calls": [{"name": "edit_file"}]}) + "\n")
+        blocked = self.p.hook("stop_gate", {"session_id": "first", "transcriptPath": str(ro_transcript)})
+        self.assertIn('"decision": "block"', blocked.stdout, blocked.stdout + blocked.stderr)
+        # Idle dirty task can pause cleanly without crashing on missing summary
+        paused = self.p.py("task.py", "pause", "仅只读调研，等待并发改动收尾")
+        self.assertEqual(paused.returncode, 0, paused.stderr)
+        self.assertEqual(self.p.hook("stop_gate", {"session_id": "first"}).stdout.strip(), "")
 
     def test_mutation_during_verification_invalidates_result(self):
         self.config([{"name": "read", "cmd": sys.executable + " .harness/.state/read_then_wait.py"}])

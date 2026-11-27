@@ -90,7 +90,12 @@ def main() -> int:
             emit(hook, {"decision": "allow"}, None)
             return 0
 
-        blocks = (task.get("blocks") or 0) + 1
+        prev_blocks = int(task.get("blocks") or 0)
+        if forced_stop or prev_blocks >= MAX_BLOCKS:
+            emit(hook, {"decision": "allow"}, None)
+            return 0
+
+        blocks = prev_blocks + 1
         with edit() as t:
             t["blocks"] = blocks
             reasons_log = list(t.get("block_reasons") or [])
@@ -98,9 +103,6 @@ def main() -> int:
             if summary_reason not in reasons_log and len(reasons_log) < 5:
                 reasons_log.append(summary_reason)
                 t["block_reasons"] = reasons_log
-        if forced_stop or blocks > MAX_BLOCKS:
-            emit(hook, {"decision": "allow"}, None)
-            return 0
 
         verify_active = report.get("status") == "active" and (not report.get("verified"))
         hint_verify = "需运行 verify.py 校验；" if verify_active else ""

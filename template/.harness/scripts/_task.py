@@ -134,6 +134,7 @@ def new_task(
     task: Dict[str, Any] = {
         "id": tid,
         "session_id": session_id,
+        "owner_confirmed": False,
         "tier": tier if tier in TIER_ORDER else "M",
         "status": "idle",
         "summary": "",
@@ -150,6 +151,75 @@ def new_task(
     }
     bind_transcript(task, transcript_path, reset_offset=True)
     return task
+
+
+def _last_human_turn_offset(path: str) -> int:
+    """Byte offset of the most recent human turn line in a JSONL transcript (0 if none)."""
+    p = Path(path)
+    if not p.is_file():
+        return 0
+    try:
+        size = p.stat().st_size
+        start = max(0, size - MAX_TRANSCRIPT_SCAN_BYTES)
+        with p.open("rb") as stream:
+            stream.seek(start)
+            raw = stream.read()
+    except OSError:
+        return 0
+    pos = start
+    last_offset = start
+    found = False
+    first = True
+    for raw_line in raw.splitlines(keepends=True):
+        line_start = pos
+        pos += len(raw_line)
+        if first and start > 0:
+            first = False
+            continue
+        first = False
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        try:
+            obj = json.loads(stripped.decode("utf-8", errors="ignore"))
+        except ValueError:
+            continue
+        if isinstance(obj, dict) and _is_human_turn(obj):
+            last_offset = line_start
+            found = True
+    return last_offset if found else 0
+
+
+def claim_writer_session(session_id: Optional[str], transcript_path: Optional[str]) -> None:
+    """Re-bind an unconfirmed open task to the session that actually performs file writes."""
+    sid = (session_id or "").strip()
+    t_path = (transcript_path or "").strip() or None
+    if not sid and not t_path:
+        return
+    with _lock():
+        task = load()
+        if task is None or (task.get("closed") or {}).get("status") in CLOSED:
+            return
+        existing_sid = task.get("session_id") or "manual"
+        existing_t = (task.get("transcript") or {}).get("path")
+        unconfirmed = not bool(task.get("owner_confirmed"))
+        if not unconfirmed and existing_sid != "manual" and existing_t:
+            return
+        changed = False
+        if sid and (unconfirmed or existing_sid == "manual") and existing_sid != sid:
+            task["session_id"] = sid
+            changed = True
+            if t_path:
+                task["transcript"] = {"path": t_path, "offset": _last_human_turn_offset(t_path)}
+        elif t_path and t_path != existing_t:
+            task["transcript"] = {"path": t_path, "offset": _last_human_turn_offset(t_path)}
+            changed = True
+        if not task.get("owner_confirmed"):
+            task["owner_confirmed"] = True
+            changed = True
+        if changed:
+            task["updated_at"] = now()
+            atomic_json(TASK_FILE, task)
 
 
 def ensure(session_id: str = "manual", transcript_path: Optional[str] = None) -> Dict[str, Any]:
@@ -221,6 +291,17 @@ def fingerprint() -> Dict[str, Any]:
             files[rel] = file_hash(rel) or "deleted"
     digest = hashlib.sha256(json.dumps({"head": head, "files": files}, sort_keys=True).encode()).hexdigest()
     return {"id": digest[:16], "head": head, "files": files}
+
+
+def code_fingerprint_id(fp: Dict[str, Any]) -> str:
+    """Hash of HEAD + project code files only (excludes harness control files)."""
+    ctrl_prefixes = tuple(d + "/" for d in CONTROL_DIRS)
+    code_files = {
+        rel: oid for rel, oid in (fp.get("files") or {}).items()
+        if rel not in CONTROL_FILES and not rel.startswith(ctrl_prefixes)
+    }
+    payload = {"head": fp.get("head") or "", "files": code_files}
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:16]
 
 
 def _blob_at(snap: Dict[str, Any], rel: str, use_disk_if_clean: bool = False) -> str:
@@ -430,7 +511,7 @@ def collect_transcript_metrics(transcript: Optional[Dict[str, Any]]) -> Dict[str
     if not isinstance(transcript, dict) or not transcript.get("path"):
         return empty
     objs = _iter_transcript_objects(Path(transcript["path"]), offset=int(transcript.get("offset", 0)))
-    if objs is None:
+    if not objs:
         return empty
 
     calls = 0

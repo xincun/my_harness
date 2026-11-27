@@ -67,6 +67,80 @@ class CompletionRegressionTest(unittest.TestCase):
         self.assertEqual(paused.returncode, 0, paused.stderr)
         self.assertEqual(self.p.hook("stop_gate", {"session_id": "first"}).stdout.strip(), "")
 
+    def test_stop_gate_does_not_inflate_blocks_when_allowing(self):
+        self.p.define()
+        self.p.write("shop/pricing.py", "\n# change for block ceiling test\n", append=True)
+        # Forced stop emits allow and must NOT increment blocks or block_reasons
+        forced = self.p.hook("stop_gate", {"session_id": "first", "stop_hook_active": True})
+        self.assertEqual(forced.stdout.strip(), "")
+        self.assertEqual(self.p.state()["blocks"], 0)
+        self.assertEqual(self.p.state()["block_reasons"], [])
+        # First 3 real blocks increment blocks 1..3
+        for expected in (1, 2, 3):
+            out = self.p.hook("stop_gate", {"session_id": "first"})
+            self.assertIn('"decision": "block"', out.stdout, out.stdout + out.stderr)
+            self.assertEqual(self.p.state()["blocks"], expected)
+        # Subsequent turn ends emit allow and must keep blocks capped at MAX_BLOCKS (3)
+        for _ in range(4):
+            out = self.p.hook("stop_gate", {"session_id": "first"})
+            self.assertEqual(out.stdout.strip(), "", "past MAX_BLOCKS must emit allow")
+            self.assertEqual(self.p.state()["blocks"], 3)
+        self.p.accept_all()
+        entry = json.loads((self.p.root / ".harness/evolution/tasks.jsonl").read_text().splitlines()[-1])
+        self.assertEqual(entry["metrics"]["stop_blocks"], 3)
+
+    def test_idle_session_does_not_poison_active_writer_telemetry_or_owner(self):
+        # Simulate an idle chat/timer window B overwriting idle task.json via SessionStart
+        tr_b = self.p.root / ".harness/.state/transcript-b.jsonl"
+        tr_b.write_text(
+            json.dumps({"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "schedule"}) + "\n"
+            + json.dumps({"type": "PLANNER_RESPONSE", "input_tokens": 500, "output_tokens": 50,
+                          "tool_calls": [{"name": "schedule"}]}) + "\n"
+        )
+        self.p.hook("session_start", {"session_id": "idle-B", "transcriptPath": str(tr_b)})
+
+        # Session A already had prior turns, then gets a new prompt and starts a real coding task
+        tr_a = self.p.root / ".harness/.state/transcript-a.jsonl"
+        tr_a.write_text(
+            json.dumps({"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "old task"}) + "\n"
+            + json.dumps({"type": "PLANNER_RESPONSE", "input_tokens": 99999, "output_tokens": 8888,
+                          "tool_calls": [{"name": "old_tool"}]}) + "\n"
+            + json.dumps({"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "fix pricing"}) + "\n"
+            + json.dumps({"type": "PLANNER_RESPONSE", "input_tokens": 9000, "cache_read_tokens": 1000,
+                          "output_tokens": 1500, "tool_calls": [{"name": "edit_file"}]}) + "\n"
+        )
+        self.p.define()
+        # First real write in Session A goes through PreToolUse guard with A's real conversationId/transcriptPath
+        guard_out = self.p.hook("guard", {
+            "conversationId": "writer-A",
+            "transcriptPath": str(tr_a),
+            "cwd": str(self.p.root),
+            "toolCall": {"name": "edit_file", "args": {"Path": str(self.p.root / "shop/pricing.py")}},
+        })
+        self.assertIn('"decision": "allow"', guard_out.stdout)
+        self.p.write("shop/pricing.py", "\n# edit by writer A\n", append=True)
+
+        # Task ownership must now belong to writer-A (not idle-B)
+        self.assertEqual(self.p.state()["session_id"], "writer-A")
+        self.assertEqual(self.p.hook("stop_gate", {"conversationId": "idle-B"}).stdout.strip(), '{"decision": "allow"}')
+        self.assertIn('"decision": "continue"', self.p.hook("stop_gate", {"conversationId": "writer-A"}).stdout)
+
+        self.p.accept_all()
+        entry = json.loads((self.p.root / ".harness/evolution/tasks.jsonl").read_text().splitlines()[-1])
+        # Only writer-A's current task turn (after its last USER_INPUT) is counted, not old task or idle-B
+        self.assertEqual(entry["metrics"]["tool_calls"], 1)
+        self.assertEqual(entry["metrics"]["input_tokens"], 9000)
+        self.assertEqual(entry["metrics"]["output_tokens"], 1500)
+        self.assertEqual(entry["metrics"]["human_interventions"], 1)
+
+        # Unchanged 0-byte transcript slice must record tool_calls=None rather than misleading 0
+        self.p.define(new=True)
+        self.p.write("shop/orders.py", "\n# zero-byte transcript check\n", append=True)
+        self.p.accept_all()
+        entry2 = json.loads((self.p.root / ".harness/evolution/tasks.jsonl").read_text().splitlines()[-1])
+        self.assertIsNone(entry2["metrics"]["tool_calls"])
+        self.assertIsNone(entry2["metrics"]["input_tokens"])
+
     def test_mutation_during_verification_invalidates_result(self):
         self.config([{"name": "read", "cmd": sys.executable + " .harness/.state/read_then_wait.py"}])
         self.p.write(".harness/.state/read_then_wait.py", """from pathlib import Path
@@ -300,6 +374,27 @@ class AcceptanceTest(unittest.TestCase):
            self.p.root, check=True)
         report = self.check()[1]
         self.assertEqual(report["changed_files"], [])
+
+    def test_mark_evolved_refreshes_control_file_fp_only_when_code_unchanged(self):
+        self.finish()
+        # Editing .harness/project.json during /evolve (no code edits) + mark-evolved keeps task cleanly closed
+        cfg_path = self.p.root / ".harness/project.json"
+        cfg = json.loads(cfg_path.read_text())
+        cfg["evolve_every_n_tasks"] = 12
+        cfg_path.write_text(json.dumps(cfg))
+        self.assertFalse(self.check()[1]["allow_turn_end"], "project.json edit invalidates fp until mark-evolved")
+        ev = self.p.py("task.py", "mark-evolved")
+        self.assertEqual(ev.returncode, 0, ev.stderr)
+        rep = self.check()[1]
+        self.assertTrue(rep["allow_turn_end"], rep)
+        self.assertTrue(rep["completed"], rep)
+
+        # Editing real project code after finish MUST stay fail-closed even if mark-evolved is called
+        self.p.write("shop/pricing.py", "\n# unverified post-finish edit\n", append=True)
+        self.p.py("task.py", "mark-evolved")
+        rep2 = self.check()[1]
+        self.assertFalse(rep2["allow_turn_end"], "real code edits must never be blessed by mark-evolved")
+        self.assertFalse(rep2["completed"])
 
 
 if __name__ == "__main__":

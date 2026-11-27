@@ -29,7 +29,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from _common import (  # noqa: E402
     CONTAINER_DIRS, KNOWLEDGE, ROOT, infer_modules, is_code_file, iter_md, list_repo_files, load_config,
 )
-from kb_anchors import Graph, line_references, stale_anchors  # noqa: E402
+from kb_anchors import SOURCE_EXT, Graph, line_references, stale_anchors  # noqa: E402
 
 LINK_RX = re.compile(r"(?<!!)\[[^\]]*\]\(([^)\s]+)\)")
 DATE_RX = re.compile(r"最后验证\**[:：]\s*\**\s*(\d{4}-\d{2}-\d{2})")
@@ -42,7 +42,17 @@ BANNED_PAT_RX = re.compile(
 PLACEHOLDER = ("<", ">", "path/to", "YYYY", "NNNN", "*", "file.ext", "example")
 TEMPLATE_MARK = "<!-- harness:template"
 LINE_SUFFIX_RX = re.compile(r":\d+(?:-\d+)?$")
-EXT_STRIP_RX = re.compile(r"\.(?:py|ts|tsx|js|jsx|go|rs|java|cpp|cc|c|h|hpp|m|mm|swift|kt)$")
+EXT_STRIP_RX = re.compile(r"\.(?:py|ts|tsx|js|jsx|go|rs|java|kt|cpp|cc|c|h|hpp|m|mm|swift)$")
+SOURCE_FILE_RX = re.compile(
+    r"\.(?:" + SOURCE_EXT[3:-1] + r"|cxx|hxx|cs|rb|php|scala|zig|lua|dart|vue|svelte|glsl|vert|frag|hlsl|metal)$",
+    re.I,
+)
+STRUCTURAL_EDGE_KINDS = ("imports", "extends", "implements")
+AUX_MODULE_DIRS = {
+    "test", "tests", "__tests__", "spec", "specs",
+    "bench", "benchmark", "benchmarks",
+    "script", "scripts", "examples", "example", "fixtures",
+}
 OWNED = ("AGENTS.md", "CLAUDE.md", "docs/ARCHITECTURE.md", "docs/knowledge/", ".harness/")
 
 
@@ -142,10 +152,10 @@ def check_missing_module_cards(cfg: Dict[str, Any], min_files: int = 3) -> List[
     modules_dir = KNOWLEDGE / "modules"
     mod_counts: Counter = Counter()
     for rel in list_repo_files():
-        if not is_code_file(rel, cfg):
+        if not is_code_file(rel, cfg) or not SOURCE_FILE_RX.search(rel):
             continue
         parts = Path(rel).parts
-        if len(parts) <= 1:
+        if len(parts) <= 1 or parts[0].lower() in AUX_MODULE_DIRS:
             continue
         m = f"{parts[0]}/{parts[1]}" if parts[0] in CONTAINER_DIRS and len(parts) > 2 else parts[0]
         mod_counts[m] += 1
@@ -231,7 +241,7 @@ def check_layer_rules(cfg: Dict[str, Any], graph: Graph) -> List[str]:
     violations: List[str] = []
     seen = set()
     if graph.available:
-        for src_file, dst_file, _kind, lineno in graph.file_edges():
+        for src_file, dst_file, _kind, lineno in graph.file_edges(kinds=STRUCTURAL_EDGE_KINDS):
             if not (is_code_file(src_file, cfg) and is_code_file(dst_file, cfg)):
                 continue
             for src_prefix, dst_target in rules:
@@ -271,7 +281,7 @@ def check_module_cycles(cfg: Dict[str, Any], graph: Graph) -> List[str]:
     if not graph.available:
         return []
     mod_edges: Dict[Tuple[str, str], Tuple[str, int]] = {}
-    for src_file, dst_file, _kind, lineno in graph.file_edges():
+    for src_file, dst_file, _kind, lineno in graph.file_edges(kinds=STRUCTURAL_EDGE_KINDS):
         if _is_test_path(src_file) or _is_test_path(dst_file):
             continue
         if not (is_code_file(src_file, cfg) and is_code_file(dst_file, cfg)):

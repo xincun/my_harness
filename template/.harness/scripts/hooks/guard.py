@@ -18,8 +18,8 @@ def main() -> int:
         return 0
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from _common import emit, rel_path
-    from _task import PROTECTED
+    from _common import emit, hook_transcript_path, rel_path
+    from _task import PROTECTED, claim_writer_session
 
     patch_rx = re.compile(r"^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s+(.+?)\s*$|^\*\*\*\s+Move to:\s+(.+?)\s*$", re.M)
 
@@ -44,6 +44,7 @@ def main() -> int:
                 if isinstance(val, str) and "*** " in val:
                     raw_paths.extend(extract_patch_paths(val))
 
+    wrote_in_project = False
     for raw in raw_paths:
         p = rel_path(raw, base=base)
         if Path(p).is_absolute():
@@ -64,6 +65,16 @@ def main() -> int:
                 {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": msg}},
             )
             return 0
+        wrote_in_project = True
+
+    if wrote_in_project:
+        sid = hook.get("session_id") or hook.get("conversationId") or ""
+        t_path = hook_transcript_path(hook)
+        if sid or t_path:
+            try:
+                claim_writer_session(sid, t_path)
+            except Exception:
+                pass
 
     emit(hook, {"decision": "allow"}, None)
     return 0

@@ -388,8 +388,16 @@ class ScriptsTest(unittest.TestCase):
         self.p.close()
 
     def test_module_card_check_in_kb_check(self):
+        # Non-source files (e.g. licenses/*.txt) and auxiliary dirs (tests/scripts/benchmarks) must not trigger false missing-card warnings
+        for i in range(3):
+            self.p.write(f"licenses/NOTICE_{i}.txt", "MIT license\n")
+            self.p.write(f"scripts/tool_{i}.py", "print('ok')\n")
+            self.p.write(f"benchmarks/bench_{i}.py", "print('ok')\n")
+            self.p.write(f"tests/test_extra_{i}.py", "pass\n")
         res = self.p.py("kb_check.py")
         self.assertIn("主要模块缺少卡片：shop", res.stdout)
+        for ignored_mod in ("licenses", "scripts", "benchmarks", "tests"):
+            self.assertNotIn(f"主要模块缺少卡片：{ignored_mod}", res.stdout)
         self.p.write("docs/knowledge/modules/shop.md", "# 模块：shop\n")
         self.p.write("docs/knowledge/INDEX.md", "# 知识库索引\n- [shop](modules/shop.md)\n")
         res2 = self.p.py("kb_check.py")
@@ -880,6 +888,31 @@ class CodeGraphRealTest(unittest.TestCase):
         kb_err = self.p.py("kb_check.py")
         self.assertEqual(kb_err.returncode, 1)
         self.assertIn("架构分层违规（DEPS）— 禁止 `billing` 依赖 `shop`", kb_err.stdout)
+
+    def test_heuristic_calls_edge_does_not_trigger_false_cycle_or_deps(self):
+        import sqlite3
+        self.p.write("alpha/worker.py", "def run(proc):\n    return proc.state()\n")
+        self.p.write("beta/dialog.py", "from alpha.worker import run\nclass Dialog:\n    def state(self): return run(self)\n")
+        self.p.write("docs/ARCHITECTURE.md", "\n- 禁止依赖: `alpha` -> `beta`\n", append=True)
+        self.cg("sync")
+        # Ensure a heuristic cross-module `calls` edge exists (simulating C++/ObjC same-name method resolution)
+        db = sqlite3.connect(self.p.root / ".codegraph/codegraph.db")
+        try:
+            src = db.execute("SELECT id FROM nodes WHERE file_path = 'alpha/worker.py' AND name = 'run'").fetchone()
+            dst = db.execute("SELECT id FROM nodes WHERE file_path = 'beta/dialog.py' AND name = 'state'").fetchone()
+            self.assertIsNotNone(src)
+            self.assertIsNotNone(dst)
+            db.execute(
+                "INSERT INTO edges (source, target, kind, line) VALUES (?, ?, 'calls', 2)",
+                (src[0], dst[0]),
+            )
+            db.commit()
+        finally:
+            db.close()
+        res = self.p.py("kb_check.py")
+        self.assertEqual(res.returncode, 0, res.stdout)
+        self.assertNotIn("模块级环形依赖：alpha ↔ beta", res.stdout)
+        self.assertNotIn("架构分层违规（DEPS）— 禁止 `alpha` 依赖 `beta`", res.stdout)
 
     def test_anchor_fix_uses_enclosing_symbol(self):
         self.p.write("docs/knowledge/pitfalls.md",

@@ -25,8 +25,9 @@ sys.path.insert(0, str(Path(__file__).parent))
 from _common import infer_modules, load_config, now, today
 from _task import (
     CLOSED, TIER_ORDER, StateError, append_task_record, assess, changed_files,
-    collect_transcript_metrics, edit, ensure, fingerprint, gate_active, load,
-    load_tasks, new_task, print_stats, ratchet_tier, since_last_evolve, verified,
+    code_fingerprint_id, collect_transcript_metrics, edit, ensure, fingerprint,
+    gate_active, load, load_tasks, new_task, print_stats, ratchet_tier,
+    since_last_evolve, verified,
 )
 import kb_check
 import verify
@@ -272,7 +273,13 @@ def cmd_finish(args: argparse.Namespace) -> int:
         append_task_record(entry)
 
         status = "completed" if is_success else args.outcome
-        t["closed"] = {"status": status, "outcome": args.outcome, "fp": fp["id"], "at": now()}
+        t["closed"] = {
+            "status": status,
+            "outcome": args.outcome,
+            "fp": fp["id"],
+            "code_fp": code_fingerprint_id(fp),
+            "at": now(),
+        }
         t["status"] = status
         t["blocks"] = 0
         t["block_reasons"] = []
@@ -352,6 +359,16 @@ def main() -> int:
             return print_stats()
         if args.action == "mark-evolved":
             append_task_record({"type": "evolve", "date": today(), "ts": now()})
+            existing = load()
+            closed = (existing or {}).get("closed") or {}
+            if existing and closed.get("status") in CLOSED and closed.get("code_fp"):
+                fp = fingerprint()
+                if closed.get("code_fp") == code_fingerprint_id(fp):
+                    with edit() as t:
+                        if (t.get("closed") or {}).get("status") in CLOSED:
+                            t["closed"]["fp"] = fp["id"]
+                            if isinstance(t.get("verify"), dict) and t["verify"].get("ok"):
+                                t["verify"]["fp"] = fp["id"]
             print("[task] 已标记进化检查点。")
             return 0
         return 0

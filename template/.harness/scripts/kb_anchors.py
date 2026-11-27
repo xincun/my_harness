@@ -59,14 +59,24 @@ class Graph:
     def available(self) -> bool:
         return self.db is not None
 
-    def file_edges(self) -> List[Tuple[str, str, str, int]]:
+    def file_edges(self, kinds: Optional[Iterable[str]] = None) -> List[Tuple[str, str, str, int]]:
         if not self.db:
             return []
-        rows = self.db.execute(
-            "SELECT DISTINCT s.file_path, t.file_path, e.kind, COALESCE(e.line, s.start_line, 1) "
-            "FROM edges e JOIN nodes s ON e.source = s.id JOIN nodes t ON e.target = t.id "
-            "WHERE s.file_path != t.file_path"
-        ).fetchall()
+        kind_list = tuple(kinds) if kinds is not None else ()
+        if kind_list:
+            marks = ",".join("?" * len(kind_list))
+            rows = self.db.execute(
+                "SELECT DISTINCT s.file_path, t.file_path, e.kind, COALESCE(e.line, s.start_line, 1) "
+                "FROM edges e JOIN nodes s ON e.source = s.id JOIN nodes t ON e.target = t.id "
+                f"WHERE s.file_path != t.file_path AND e.kind IN ({marks})",
+                kind_list,
+            ).fetchall()
+        else:
+            rows = self.db.execute(
+                "SELECT DISTINCT s.file_path, t.file_path, e.kind, COALESCE(e.line, s.start_line, 1) "
+                "FROM edges e JOIN nodes s ON e.source = s.id JOIN nodes t ON e.target = t.id "
+                "WHERE s.file_path != t.file_path"
+            ).fetchall()
         return [(str(r[0]), str(r[1]), str(r[2]), int(r[3])) for r in rows]
 
     def files(self) -> List[str]:

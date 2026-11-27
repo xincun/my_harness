@@ -396,6 +396,41 @@ class AcceptanceTest(unittest.TestCase):
         self.assertFalse(rep2["allow_turn_end"], "real code edits must never be blessed by mark-evolved")
         self.assertFalse(rep2["completed"])
 
+    def test_pure_git_commit_after_finish_preserves_completion_and_stays_fail_closed_on_edits(self):
+        self.p.write("shop/pricing.py", "\n# verified before commit\n", append=True)
+        self.finish()
+
+        # Pure git commit of already-verified changes must NOT invalidate completed/verified
+        sh("git add shop/pricing.py && git -c user.email=t@t -c user.name=t commit -qm commit_verified",
+           self.p.root, check=True)
+        rep = self.check()[1]
+        self.assertTrue(rep["verified"], rep)
+        self.assertTrue(rep["completed"], rep)
+        self.assertTrue(rep["allow_turn_end"], rep)
+
+        # tasks.jsonl verification record must remain compact (no raw snap dict)
+        records = [json.loads(line) for line in (self.p.root / ".harness/evolution/tasks.jsonl").read_text().splitlines() if line.strip()]
+        self.assertNotIn("snap", (records[-1].get("verification") or {}))
+
+        # Editing code AFTER finish and committing MUST fail closed
+        self.p.write("shop/pricing.py", "\n# unverified post-finish edit\n", append=True)
+        sh("git add shop/pricing.py && git -c user.email=t@t -c user.name=t commit -qm commit_unverified",
+           self.p.root, check=True)
+        rep2 = self.check()[1]
+        self.assertFalse(rep2["verified"], rep2)
+        self.assertFalse(rep2["completed"], rep2)
+        self.assertFalse(rep2["allow_turn_end"], rep2)
+
+        # Re-finish, then edit a harness control file and commit -> MUST also fail closed
+        self.finish()
+        self.p.write(".harness/scripts/task.py", "\n# post-finish control change\n", append=True)
+        sh("git add -f .harness/scripts/task.py && git -c user.email=t@t -c user.name=t commit -qm commit_control_edit",
+           self.p.root, check=True)
+        rep3 = self.check()[1]
+        self.assertFalse(rep3["verified"], rep3)
+        self.assertFalse(rep3["completed"], rep3)
+        self.assertFalse(rep3["allow_turn_end"], rep3)
+
 
 if __name__ == "__main__":
     unittest.main()

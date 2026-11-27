@@ -24,10 +24,10 @@
 | 复盘摩擦、优化 harness | [.harness/workflows/evolve.md](.harness/workflows/evolve.md) | `/evolve` |
 | 首次接入 / 0→1 冷启动 | [.harness/workflows/onboard.md](.harness/workflows/onboard.md) | `/onboard` |
 
-如果 `docs/ARCHITECTURE.md` 仍含模板标记，先执行 onboard。动手改动前必须用 `task.py start --tier S|M|L` 确立任务档位（**单向棘轮**：中途发现影响超预期只能 `task.py add --tier M|L` 升档，严禁降档）：
+如果 `docs/ARCHITECTURE.md` 仍含模板标记，先执行 onboard。动手改动前必须用 `task.py start --tier S|M|L` 确立任务档位（**单向棘轮**：中途发现影响超预期只能 `task.py add --tier M|L` 升档，严禁降档）；任意档位的多会话/多代理并行改代码须用 `git worktree` 物理隔离，避免共享工作区互相污染编译与 `task.json`：
 - **Tier S（极速有界）**：≤2 文件、局部明确改动（如文案/i18n、Tooltip、显性样式、单点小修）、无跨模块与公共接口影响 → 1 条验收直奔实现与 `finish`，免消融重红与繁琐文档仪式。
 - **Tier M（标准交付）**：跨文件功能或隐蔽/跨层 Bug → 参照实现定位 / 外部复现探针先见红 → 四分法契约 → 实现 → 自审沉淀 → `finish`。
-- **Tier L（架构 / 多步大特性）**：改公共契约、核心状态机或 >5 子任务 → 拆解里程碑，用 `task.py check --covers C1=...` 逐项打卡，多代理并行改代码必用 `git worktree` 物理隔离。
+- **Tier L（架构 / 多步大特性）**：改公共契约、核心状态机或 >5 子任务 → 拆解里程碑，用 `task.py check --covers C1=...` 逐项打卡。
 
 ## 3. 核心铁律（Tripwires — 触发即停）
 

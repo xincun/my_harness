@@ -179,7 +179,7 @@ def cmd_pause(args: argparse.Namespace) -> int:
     ensure()
     fp = fingerprint()
     with edit() as t:
-        t["closed"] = {"status": "pending", "reason": reason.strip(), "fp": fp["id"], "at": now()}
+        t["closed"] = {"status": "pending", "reason": reason.strip(), "fp": fp["id"], "snap": fp, "at": now()}
         t["status"] = "pending"
     print(f"[task] 任务已暂停（Stop hook 本轮将放行）：{reason.strip()}")
     return 0
@@ -245,6 +245,7 @@ def cmd_finish(args: argparse.Namespace) -> int:
             reasons_txt = "; ".join(t.get("block_reasons") or ["未先闭环即尝试结束"])
             friction_val = f"stop_gate 拦截 {stop_blocks} 次：{reasons_txt}"
 
+        v_rec = {k: v for k, v in (t.get("verify") or {}).items() if k != "snap"} or None
         entry = {
             "task_id": t["id"],
             "tier": t.get("tier", "M"),
@@ -257,7 +258,7 @@ def cmd_finish(args: argparse.Namespace) -> int:
             "learned": [s.strip() for s in (args.learned or "").split(",") if s.strip() and s.strip().lower() != "none"],
             "modules": modules,
             "criteria": t["criteria"],
-            "verification": t.get("verify"),
+            "verification": v_rec,
             "gates_skipped": dict(t.get("skips") or {}),
             "metrics": {
                 "tool_calls": t_metrics["tool_calls"],
@@ -277,6 +278,7 @@ def cmd_finish(args: argparse.Namespace) -> int:
             "status": status,
             "outcome": args.outcome,
             "fp": fp["id"],
+            "snap": fp,
             "code_fp": code_fingerprint_id(fp),
             "at": now(),
         }
@@ -361,14 +363,21 @@ def main() -> int:
             append_task_record({"type": "evolve", "date": today(), "ts": now()})
             existing = load()
             closed = (existing or {}).get("closed") or {}
-            if existing and closed.get("status") in CLOSED and closed.get("code_fp"):
+            if existing and closed.get("status") in CLOSED and (closed.get("code_fp") or closed.get("snap")):
                 fp = fingerprint()
-                if closed.get("code_fp") == code_fingerprint_id(fp):
+                code_unchanged = (
+                    (closed.get("code_fp") and closed.get("code_fp") == code_fingerprint_id(fp))
+                    or (isinstance(closed.get("snap"), dict) and not changed_files(closed["snap"], fp))
+                )
+                if code_unchanged:
                     with edit() as t:
                         if (t.get("closed") or {}).get("status") in CLOSED:
                             t["closed"]["fp"] = fp["id"]
+                            t["closed"]["snap"] = fp
+                            t["closed"]["code_fp"] = code_fingerprint_id(fp)
                             if isinstance(t.get("verify"), dict) and t["verify"].get("ok"):
                                 t["verify"]["fp"] = fp["id"]
+                                t["verify"]["snap"] = fp
             print("[task] 已标记进化检查点。")
             return 0
         return 0

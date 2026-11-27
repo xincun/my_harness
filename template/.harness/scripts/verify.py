@@ -392,7 +392,7 @@ def verify_steps(mode, only=None, include_optional=False, force_parallel=False):
         with edit() as task:
             task["verify_runs"] = int(task.get("verify_runs") or 0) + 1
             if mode == "full":
-                task["verify"] = {"fp": after["id"], "ok": ok, "summary": summary,
+                task["verify"] = {"fp": after["id"], "snap": after, "ok": ok, "summary": summary,
                                   "logs": directory.relative_to(ROOT).as_posix(), "at": now()}
             preserved_log = (task.get("verify") or {}).get("logs") or ""
     _prune_entries(STATE_DIR / "logs", keep=15, preserve=preserved_log)

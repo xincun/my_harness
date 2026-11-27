@@ -304,6 +304,14 @@ def code_fingerprint_id(fp: Dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:16]
 
 
+def _control_files_map(snap: Dict[str, Any]) -> Dict[str, str]:
+    ctrl_prefixes = tuple(d + "/" for d in CONTROL_DIRS)
+    return {
+        rel: oid for rel, oid in (snap.get("files") or {}).items()
+        if rel in CONTROL_FILES or rel.startswith(ctrl_prefixes)
+    }
+
+
 def _blob_at(snap: Dict[str, Any], rel: str, use_disk_if_clean: bool = False) -> str:
     recorded = (snap.get("files") or {}).get(rel)
     if recorded is not None:
@@ -321,7 +329,7 @@ def changed_files(base: Dict[str, Any], current: Dict[str, Any]) -> List[str]:
     """Project files whose content differs between two fingerprints (control files excluded)."""
     names = set(base.get("files", {})) | set(current.get("files", {}))
     if base.get("head") and current.get("head") and base["head"] != current["head"]:
-        names |= set((git("diff", "--name-only", base["head"], current["head"]) or "").split())
+        names |= set((git("diff", "--name-only", base["head"], current["head"]) or "").splitlines())
     cfg = load_config()
     out = []
     for rel in names:
@@ -334,6 +342,18 @@ def changed_files(base: Dict[str, Any], current: Dict[str, Any]) -> List[str]:
     return sorted(out)
 
 
+def same_tree(snap_a: Optional[Dict[str, Any]], snap_b: Dict[str, Any]) -> bool:
+    """True iff snap_a and snap_b have identical tracked code and control file contents,
+    even when HEAD advanced via a pure `git commit` with zero content edits."""
+    if not isinstance(snap_a, dict) or not snap_a.get("id"):
+        return False
+    if snap_a["id"] == snap_b["id"]:
+        return True
+    if not (snap_a.get("head") and snap_b.get("head") and snap_a["head"] != snap_b["head"]):
+        return False
+    return _control_files_map(snap_a) == _control_files_map(snap_b) and not changed_files(snap_a, snap_b)
+
+
 # ------------------------------------------------------------------ verdict
 def gate_active(task: Dict[str, Any], name: str, cfg: Optional[Dict[str, Any]] = None) -> bool:
     cfg = cfg or load_config()
@@ -342,7 +362,9 @@ def gate_active(task: Dict[str, Any], name: str, cfg: Optional[Dict[str, Any]] =
 
 def verified(task: Dict[str, Any], fp: Dict[str, Any]) -> bool:
     v = task.get("verify") or {}
-    if not (v.get("ok") and v.get("fp") == fp["id"]):
+    if not v.get("ok"):
+        return False
+    if v.get("fp") != fp["id"] and not same_tree(v.get("snap"), fp):
         return False
     logs = v.get("logs")
     if logs and not (ROOT / logs).exists():
@@ -357,7 +379,7 @@ def assess(task: Dict[str, Any], fp: Optional[Dict[str, Any]] = None) -> Dict[st
     closed = task.get("closed") or {}
     is_verified = verified(task, fp)
     reasons: List[str] = []
-    closed_matches = bool(closed and closed.get("fp") == fp["id"])
+    closed_matches = bool(closed and (closed.get("fp") == fp["id"] or same_tree(closed.get("snap"), fp)))
     if closed_matches:
         if closed.get("status") == "completed" and gate_active(task, "verify", cfg) and not is_verified:
             status = "active"

@@ -85,6 +85,12 @@ def main() -> int:
             emit(hook, {"decision": "allow"}, None)
             return 0
 
+        # Antigravity background tasks (async build/test/subagent) still running: allow turn pause to
+        # await completion wakeup without counting a block; gate enforces once fullyIdle becomes True.
+        if agy and hook.get("fullyIdle") is False:
+            emit(hook, {"decision": "allow"}, None)
+            return 0
+
         # Pure read-only turn with no active task (0 file-write & 0 shell tools): mathematically cannot have dirtied repo.
         if not task.get("summary") and t_path and transcript_has_write_or_shell(t_path, since_last_user=True) is False:
             emit(hook, {"decision": "allow"}, None)

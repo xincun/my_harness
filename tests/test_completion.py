@@ -431,6 +431,41 @@ class AcceptanceTest(unittest.TestCase):
         self.assertFalse(rep3["completed"], rep3)
         self.assertFalse(rep3["allow_turn_end"], rep3)
 
+    def test_stop_gate_allows_antigravity_background_task_wait_without_blocking(self):
+        sid = self.p.state()["session_id"]
+        self.p.write("shop/pricing.py", "\n# active edit while background build runs\n", append=True)
+
+        # Antigravity signals active background tasks via fullyIdle=False -> must allow turn pause without counting a block
+        bg_wait = self.p.hook("stop_gate", {
+            "conversationId": sid,
+            "terminationReason": "NO_TOOL_CALL",
+            "fullyIdle": False,
+        })
+        self.assertEqual(bg_wait.stdout.strip(), '{"decision": "allow"}', bg_wait.stdout + bg_wait.stderr)
+        self.assertEqual(self.p.state()["blocks"], 0)
+        self.assertEqual(self.p.state()["block_reasons"], [])
+
+        # Once background tasks finish (fullyIdle=True), stop_gate must still fail-closed
+        real_stop = self.p.hook("stop_gate", {
+            "conversationId": sid,
+            "terminationReason": "NO_TOOL_CALL",
+            "fullyIdle": True,
+        })
+        self.assertIn('"decision": "continue"', real_stop.stdout, real_stop.stdout + real_stop.stderr)
+        self.assertEqual(self.p.state()["blocks"], 1)
+
+    def test_task_finish_deduplicates_manual_short_module_names_against_auto_inferred(self):
+        self.p.write("src/ui/widget.py", "def render():\n    return 1\n")
+        self.p.write("src/core/model.py", "def calc():\n    return 2\n")
+        res = self.p.py(
+            "task.py", "finish", "--type", "feature",
+            "--modules", "ui,core,src/ui/,docs",
+            "--covers", "C1=ok",
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        entry = json.loads((self.p.root / ".harness/evolution/tasks.jsonl").read_text().splitlines()[-1])
+        self.assertEqual(entry["modules"], ["docs", "src/core", "src/ui"])
+
 
 if __name__ == "__main__":
     unittest.main()

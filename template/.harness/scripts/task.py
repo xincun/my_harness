@@ -84,6 +84,20 @@ def detect_unverified_platform_files(changed: List[str], cfg: Dict) -> Dict[str,
     return out
 
 
+def merge_modules(auto_mods: List[str], manual_mods: List[str]) -> List[str]:
+    """Combine auto-inferred and manual module names without duplicating bare leaf names (e.g. ui vs src/ui)."""
+    out = {m.strip().rstrip("/") for m in auto_mods if m.strip()}
+    auto_leaves = {Path(m).name for m in out}
+    for raw in manual_mods:
+        norm = raw.strip().replace("\\", "/").rstrip("/")
+        if not norm or norm in out:
+            continue
+        if "/" not in norm and norm in auto_leaves:
+            continue
+        out.add(norm)
+    return sorted(out)
+
+
 def parse_covers(covers_list: List[str]) -> Dict[str, str]:
     out = {}
     for item in covers_list or []:
@@ -236,7 +250,7 @@ def cmd_finish(args: argparse.Namespace) -> int:
         changed = changed_files(t.get("base") or {}, fp)
         auto_mods = infer_modules(changed, cfg)
         manual_mods = [s.strip() for s in (args.modules or "").split(",") if s.strip() and s.strip().lower() != "none"]
-        modules = sorted(set(auto_mods) | set(manual_mods))
+        modules = merge_modules(auto_mods, manual_mods)
 
         t_metrics = collect_transcript_metrics(t.get("transcript"))
         stop_blocks = int(t.get("blocks") or 0)
